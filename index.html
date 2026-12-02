@@ -149,6 +149,8 @@ hr{border:0;border-top:1px solid var(--line);margin:0}
 /* 관리자 */
 .adminhead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .adminhead h1{font-size:19px}
+.live{font-size:12px;display:inline-flex;align-items:center;gap:6px}
+.live::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok)}
 .tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);overflow-x:auto}
 .tabs button{border:0;background:none;padding:10px 14px;cursor:pointer;color:var(--muted);font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
 .tabs button[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent)}
@@ -314,6 +316,41 @@ function ageAt(birth, year) {
   if (bm < 1 || bm > 12 || bd < 1 || bd > 31) return null;
   let a = year - by; if (bm > 3 || (bm === 3 && bd > 1)) a--; return a;
 }
+/* 생년월일을 8자리로 바꾼다 (서버 Code.gs의 normBirth_와 같은 규칙)
+   1980.01.01 / 1980.1.1. / 1980-01-01 / 1980/1/1 / 1980년 1월 1일 / 800101 / 80.1.1 / 800101-1234567 / 1/1/1980 / 엑셀 날짜 / 전각 숫자 */
+function normBirth(v) {
+  const raw = v, p2 = n => String(n).padStart(2, '0');
+  const mk = (y, mo, d) => {
+    const dt = new Date(y, mo - 1, d), ok = y >= 1900 && dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+    const b = ok ? `${y}${p2(mo)}${p2(d)}` : String(raw == null ? '' : raw).replace(/\D/g, '');
+    return { birth: b, ok, changed: ok && b !== String(raw == null ? '' : raw).trim() };
+  };
+  const yy = y2 => { const y = +y2, now = new Date().getFullYear() % 100; return (y > now ? 1900 : 2000) + y; };
+  if (v instanceof Date) { const r = mk(v.getFullYear(), v.getMonth() + 1, v.getDate()); r.changed = false; return r; }
+  if (typeof v === 'number') {
+    const n = Math.round(v);
+    /* 엑셀 날짜 일련번호 (1927~2023년 범위만) */ if (n > 10000 && n < 45000) { const d = new Date(Date.UTC(1899, 11, 30) + n * 86400000); const r = mk(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()); r.changed = r.ok; return r; }
+    v = n < 1000000 ? String(n).padStart(6, '0') : String(n);
+  }
+  const s = String(v == null ? '' : v).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\s+/g, ' ').trim();
+  if (!s) return { birth: '', ok: false, changed: false };
+  let m;
+  if ((m = /^(\d{2})(\d{2})(\d{2})\s*-\s*(\d)\d{0,6}$/.exec(s)) || (m = /^(\d{2})(\d{2})(\d{2})(\d)\d{6}$/.exec(s))) {
+    const g = +m[4], c = [1, 2, 5, 6].includes(g) ? 1900 : [3, 4, 7, 8].includes(g) ? 2000 : 1800;
+    return mk(c + +m[1], +m[2], +m[3]);
+  }
+  if (/^\d{8}$/.test(s)) return mk(+s.slice(0, 4), +s.slice(4, 6), +s.slice(6, 8));
+  if (/^\d{6}$/.test(s)) return mk(yy(s.slice(0, 2)), +s.slice(2, 4), +s.slice(4, 6));
+  if ((m = /^(\d{4}|\d{2})\D+(\d{1,2})\D+(\d{1,2})\D*$/.exec(s))) return mk(m[1].length === 2 ? yy(m[1]) : +m[1], +m[2], +m[3]);
+  if ((m = /^(\d{1,2})\D+(\d{1,2})\D+(\d{4})\D*$/.exec(s))) return mk(+m[3], +m[1], +m[2]);
+  const dg = s.replace(/\D/g, '');
+  return { birth: dg, ok: false, changed: dg !== s };
+}
+/* 보직 희망 선택지 (관리자가 [업무·선택지]에서 정함). '비희망'은 항상 마지막 */
+function bjOptions(cfg, which) {
+  const o = (cfg.bjOpts && cfg.bjOpts[which]) || (which === 'grade' ? ['희망', '2G부장 희망'] : ['희망']);
+  return o.filter(x => x && x !== '비희망').concat(['비희망']);
+}
 function homeOpts(cfg) { return cfg.grades.filter(g => g.type === '담임').map(g => g.name).concat(['교과전담(희망)', '교과전담(비희망)', '휴직·파견 등']); }
 function bojikOpts(cfg) { return ['없음', '학년부장'].concat(cfg.bojikDepts.map(d => d.replace(/부$/, '') + '부장')); }
 function rowScore(h, cfg) {
@@ -453,7 +490,7 @@ function mountForm(cfg, opts) {
     basic: () => `<div class="card"><h2>기본 정보</h2>
       <div class="field"><span class="lbl">${esc(opts.name)} 선생님 <span class="hint" id="ageOut">${ageTxt()}</span></span></div>
       ${transfer ? `<div class="field"><label for="f-birth">생년월일 8자리 ${req}</label>
-        <input type="text" inputmode="numeric" maxlength="8" id="f-birth" data-k="birth" value="${esc(S.birth)}" placeholder="19800101" class="${/^\d{8}$/.test(S.birth) ? '' : 'empty'}"></div>` : ''}
+        <input type="text" inputmode="numeric" maxlength="20" id="f-birth" data-k="birth" value="${esc(S.birth)}" placeholder="19800101" class="${/^\d{8}$/.test(S.birth) ? '' : 'empty'}"></div>` : ''}
       <div class="field"><span class="lbl">${transfer ? '전임 학교 담당' : '현재 담당'} ${req}</span>${seg('role', ['담임', '교과', '기타'], 1)}
         ${S.role === '담임' ? `<div class="row"><select id="f-curGrade" data-k="curGrade" class="${blank(S.curGrade) ? 'empty' : ''}" style="width:auto"><option value="">학년</option>${[1, 2, 3, 4, 5, 6].map(g => `<option ${String(S.curGrade) === String(g) ? 'selected' : ''} value="${g}">${g}학년</option>`).join('')}</select>
           ${cfg.classInput === 'text'
@@ -496,8 +533,8 @@ function mountForm(cfg, opts) {
             return `<button type="button" class="job" data-job="${esc(j.code)}" aria-pressed="${i >= 0}" ${i < 0 && full ? 'disabled' : ''}><span class="box">${i >= 0 ? i + 1 : ''}</span>
               <span><span class="t">${esc(j.name)}</span>${j.desc ? `<span class="d">${esc(j.desc)}</span>` : ''}</span><span class="code">${esc(j.code)}</span></button>`; }).join('')}</div></div>`; }).join('')}</div></div>`; },
     bojik: () => `<div class="card"><h2>보직 희망</h2>
-      <div class="field"><span class="lbl">학년부장 ${req}</span>${seg('bjGrade', ['희망', '2G부장 희망', '비희망'], 1)}</div>
-      <div class="field"><span class="lbl">특수부장 ${req}</span>${seg('bjSpecial', ['희망', '2G부장 희망', '비희망'], 1)}</div>
+      <div class="field"><span class="lbl">학년부장 ${req}</span>${seg('bjGrade', bjOptions(cfg, 'grade'), 1)}</div>
+      <div class="field"><span class="lbl">특수부장 ${req}</span>${seg('bjSpecial', bjOptions(cfg, 'special'), 1)}</div>
       ${S.bjSpecial && S.bjSpecial !== '비희망' ? `<div class="field"><span class="lbl">희망 부서 ${req}<span class="hint">여러 개 선택 가능</span></span>
         <div class="chips">${cfg.bojikDepts.map(d => `<button type="button" class="chip" data-bjd="${esc(d)}" aria-pressed="${S.bjDepts.includes(d)}">${esc(d.replace(/부$/, ''))}</button>`).join('')}</div></div>` : ''}
       <hr>
@@ -582,9 +619,12 @@ function mountForm(cfg, opts) {
       const el = e.target;
       if (el.dataset.k) {
         let v = el.value;
-        if (el.dataset.k === 'birth') { v = v.replace(/\D/g, '').slice(0, 8); el.value = v; }
+        if (el.dataset.k === 'birth') { const nb = normBirth(v); v = nb.ok ? nb.birth : nb.birth.slice(0, 8); } // 1980.1.1 처럼 적어도 8자리로 저장
         S[el.dataset.k] = v; soft();
-        if (el.dataset.k === 'birth') { el.classList.toggle('empty', v.length !== 8); const o = $('ageOut'); if (o) o.textContent = ageTxt(); }
+        if (el.dataset.k === 'birth') {
+          el.classList.toggle('empty', !/^\d{8}$/.test(v));
+          const o = $('ageOut'); if (o) o.textContent = ageTxt() + (/^\d{8}$/.test(v) && el.value.trim() !== v ? ` · ${v}로 저장됩니다` : '');
+        }
       } else if (el.dataset.dh) { S.dutyHist[el.dataset.dh] = el.value; el.classList.toggle('empty', !el.value.trim()); nav(); }
       else if (el.dataset.reason) U.reason = el.value;
     },
@@ -631,7 +671,7 @@ async function teacherMain() {
       ${!anyOpen ? '<div class="note">지금은 접수 기간이 아닙니다. 교감선생님께 인증코드를 받은 경우에만 들어갈 수 있습니다.</div>' : ''}
       <div class="field"><label for="l-name">성명</label><input type="text" id="l-name" data-l="name" value="${esc(L.name)}" autocomplete="off" maxlength="30"></div>
       ${showBirth() ? `<div class="field"><label for="l-birth">생년월일 8자리 ${cfg.rounds.transfer ? '<span class="hint">전입교사는 비워 두세요</span>' : ''}</label>
-        <input type="text" inputmode="numeric" maxlength="8" id="l-birth" data-l="birth" value="${esc(L.birth)}" placeholder="19800101" autocomplete="off"></div>` : ''}
+        <input type="text" inputmode="numeric" maxlength="20" id="l-birth" data-l="birth" value="${esc(L.birth)}" placeholder="19800101" autocomplete="off"></div>` : ''}
       ${L.needCode || !anyOpen ? `<div class="field"><label for="l-code">인증코드 6자리 <span class="hint">교감선생님께 받은 번호</span></label>
         <input type="text" inputmode="numeric" maxlength="6" id="l-code" data-l="code" value="${esc(L.code)}" autocomplete="off"></div>` : ''}
       ${L.err ? `<div class="err">${esc(L.err)}</div>` : ''}
@@ -639,14 +679,17 @@ async function teacherMain() {
       <p class="hint" style="margin:0">제출은 한 번만 할 수 있습니다. 작성 중 화면을 닫으면 입력한 내용이 사라집니다.</p></div>`;
   }
   ACTIVE = {
-    input(e) { const k = e.target.dataset.l; if (!k) return; let v = e.target.value; if (k !== 'name') { v = v.replace(/\D/g, ''); e.target.value = v; } L[k] = v; },
+    input(e) { const k = e.target.dataset.l; if (!k) return; let v = e.target.value; if (k === 'code') { v = v.replace(/\D/g, ''); e.target.value = v; } L[k] = v; },
     click(e) { if (e.target.id === 'l-go') go(); }
   };
   app.onkeydown = e => { if (e.key === 'Enter' && e.target.dataset && e.target.dataset.l) go(); };
   async function go() {
     if (L.busy) return;
     if (!L.name.trim()) { L.err = '성명을 입력하세요.'; render(); return; }
-    if (showBirth() && cfg.rounds.existing && !cfg.rounds.transfer && L.birth.length !== 8) { L.err = '생년월일 8자리를 입력하세요. 예: 19800101'; render(); return; }
+    const nb = normBirth(L.birth); // 1980.1.1, 1980-01-01 처럼 적어도 8자리로 바꿔 확인
+    if (L.birth.trim() && !nb.ok) { L.err = '생년월일을 확인하세요. 예: 19800101'; render(); return; }
+    if (showBirth() && cfg.rounds.existing && !cfg.rounds.transfer && !nb.ok) { L.err = '생년월일 8자리를 입력하세요. 예: 19800101'; render(); return; }
+    L.birth = nb.birth;
     L.busy = true; L.err = ''; render();
     let v;
     try { v = await api('verify', L.name, L.birth, L.code); } catch (e) { v = { ok: false, msg: '서버 오류: ' + errMsg(e) }; }
@@ -674,6 +717,7 @@ async function teacherMain() {
    관리자 화면
    ===================================================================== */
 const AKEY = 'hope-admin-token:' + SID; // 여러 학교가 같은 사이트를 쓰므로 학교별로 따로 보관
+let LIVE_GEN = 0; // 관리자 화면 자동 갱신 반복의 세대 번호
 let AT = ''; try { AT = sessionStorage.getItem(AKEY) || ''; } catch (_) {}
 function saveToken(t) { AT = t; try { t ? sessionStorage.setItem(AKEY, t) : sessionStorage.removeItem(AKEY); } catch (_) {} }
 function busy(on) {
@@ -746,7 +790,7 @@ async function saveWorkbook(sheets, filename) {
   X.writeFile(wb, filename);
 }
 const GUIDE_ROSTER = [['명부 양식 작성 안내'], [''], ['1. [명부] 시트에 한 줄에 한 명씩 적습니다. 첫 줄(제목)은 지우지 마세요.'],
-  ['2. 생년월일은 19800101처럼 8자리로 적습니다. 1980-01-01 같은 날짜 형식도 됩니다.'], ['3. 구분은 기존 또는 전입. 비워 두면 기존으로 등록됩니다.'],
+  ['2. 생년월일은 19800101처럼 8자리로 적습니다. 1980.01.01, 1980.1.1, 1980-01-01, 1980년 1월 1일 같은 표기도 올릴 때 8자리로 바꾸고, 바꾼 값을 미리 보기에서 보여 줍니다.'], ['3. 구분은 기존 또는 전입. 비워 두면 기존으로 등록됩니다.'],
   ['4. 전입교사는 생년월일을 비워도 됩니다. 본인이 희망서에서 입력합니다.'], ['5. 같은 이름이 둘 이상이면 성명 뒤에 숫자를 붙여 구분하고 본인에게 알려 주세요.']];
 function rosterTemplate() {
   return saveWorkbook([['명부', [['성명', '생년월일(8자리)', '구분(기존/전입)', '메모']], [12, 18, 16, 24]], ['작성 안내', GUIDE_ROSTER, [80]]], '명부_양식.xlsx');
@@ -756,8 +800,11 @@ function parseRosterAoa(aoa) {
   const head = aoa[0].map(cellStr), find = re => head.findIndex(h => re.test(h));
   let iN = find(/성명|이름/), iB = find(/생년|생일/), iG = find(/구분/), iM = find(/메모|비고/), start = 1;
   if (iN < 0) { iN = 0; iB = 1; iG = 2; iM = 3; start = 0; }
-  return aoa.slice(start).map(r => ({ name: cellStr(r[iN]), birth: cellStr(iB >= 0 ? r[iB] : '').replace(/\D/g, ''),
-    group: /전입/.test(cellStr(iG >= 0 ? r[iG] : '')) ? '전입' : '기존', memo: iM >= 0 ? cellStr(r[iM]) : '' })).filter(r => r.name);
+  return aoa.slice(start).map(r => {
+    const rawB = iB >= 0 ? r[iB] : '', nb = normBirth(rawB); // 1980.1.1, 1980-01-01, 엑셀 날짜 등 -> 8자리
+    return { name: cellStr(r[iN]), birth: nb.birth, birthRaw: nb.changed && !(rawB instanceof Date) ? cellStr(rawB) : '',
+      group: /전입/.test(cellStr(iG >= 0 ? r[iG] : '')) ? '전입' : '기존', memo: iM >= 0 ? cellStr(r[iM]) : '' };
+  }).filter(r => r.name);
 }
 function jobsWorkbook(L, filename) {
   const jobs = [['부서', '번호', '업무명', '업무 설명', '사용(O/X)']];
@@ -844,7 +891,8 @@ const HELP = [
   ['start', '처음 할 일', `<ol>
     <li><b>설정</b> 탭에서 학교명·학년도를 확인합니다. 학년도를 바꾸면 기준일(3월 1일)과 경력 연도가 함께 바뀝니다.</li>
     <li><b>업무·선택지</b> 탭에서 부서·업무를 학교 업무분장에 맞게 고치고 [변경 저장]을 누릅니다. 처음에는 기본 템플릿이 들어 있습니다.</li>
-    <li><b>명부</b> 탭에서 기존교사를 등록합니다. 기존교사는 성명과 생년월일 8자리가 모두 필요합니다.</li>
+    <li><b>명부</b> 탭에서 기존교사를 등록합니다. 기존교사는 성명과 생년월일이 모두 필요합니다. 19800101처럼 8자리로 적되, 1980.1.1·1980-01-01·1980년 1월 1일처럼 적어도 8자리로 바꿔 읽습니다.</li>
+    <li><b>업무·선택지</b> 탭의 <b>보직 희망 선택지</b>에서 학년부장·특수부장 단추를 학교 사정에 맞게 고칩니다.</li>
     <li><b>현황</b> 탭에서 <b>기존교사 접수 열기</b>를 누르고, 교사용 주소를 복사해 메신저로 보냅니다.</li>
     <li>마감일에 접수를 닫고 <b>저장소</b> 탭에서 엑셀로 내려받습니다.</li>
     <li>전입교사는 명부에 '전입'으로 추가한 뒤 <b>전입교사 접수 열기</b>를 누릅니다.</li></ol>${SHOT('aLogin', '관리자 주소로 들어가 비밀번호를 넣습니다')}${SHOT('aStatus', '현황 탭: 접수 열기/닫기와 제출 현황')}`],
@@ -864,6 +912,8 @@ const HELP = [
     <li><b>교사 안내</b>: 교사용 주소를 보내며 "성명과 생년월일 8자리로 들어가 한 번만 제출" 한 줄을 덧붙이면 됩니다.</li>
     <li><b>제출 확인</b>: 현황 탭의 상태와 [보기]로 확인합니다. 원본은 저장소 시트의 '응답'과 '응답이력'에 있습니다.</li>
     <li><b>다시 제출</b>: 교사가 수정을 원하면 [인증코드]로 6자리 코드를 만들어 직접 알려 줍니다. 마감 뒤에도 그 교사만 제출할 수 있습니다.</li>
+    <li><b>실시간 현황</b>: 관리자 화면은 15초마다 새 응답과 명부 변경을 확인해 새로고침 없이 갱신합니다. 새 희망서가 들어오면 '새 희망서 N건' 알림이 잠깐 뜹니다. 위쪽 <b>자동 갱신 · 시각 확인</b> 표시가 마지막으로 확인한 시각입니다.</li>
+    <li>응답을 보거나 고치는 창, 입력 중인 칸, 업무·선택지·설정·저장소 탭에서는 작업을 방해하지 않도록 화면을 바꾸지 않습니다. 이때 표시가 <b>새 내용 있음 · 작업을 마치면 반영</b>으로 바뀌고, 창을 닫거나 다른 탭으로 옮기면 반영됩니다.</li>
     <li><b>대리 입력·수정</b>: 교감이 직접 넣거나 고칩니다. 수정 사유는 '작업기록' 시트에 남습니다.</li>
     <li><b>마감</b>: 접수를 닫고 저장소 탭의 [엑셀(xlsx) 내려받기]를 누릅니다.</li></ul>
     ${SHOT('tLogin', '교사가 보는 첫 화면')}${SHOT('tForm', '교사 희망서 입력 화면 (단계별)')}
@@ -872,20 +922,25 @@ const HELP = [
     <li>현황 탭에서 <b>전입교사 접수 열기</b>를 누릅니다. 기존교사 접수는 닫아 두는 것이 좋습니다.</li>
     <li>전입교사는 교사용 주소에서 <b>성명만</b> 넣고 들어가 생년월일을 직접 입력합니다.</li>
     <li>전입교사에게는 본교 경력, 본교 부장 경력, 실교육경력(본교) 칸이 나오지 않고 0으로 처리됩니다.</li></ol>`],
-  ['tab-status', '현황 탭', `<ul><li>접수 열기/닫기, 제출 현황, 교사용 주소 복사를 합니다.</li><li>표에서 [보기]·[수정/대리 입력]·[인증코드]를 누릅니다. 위쪽 단추로 미제출·제출완료·기존·전입만 골라 볼 수 있습니다.</li></ul>${SHOT('aStatus', '현황 탭')}${SHOT('aView', '[보기]: 제출한 희망서')}`],
+  ['tab-status', '현황 탭', `<ul><li>접수 열기/닫기, 제출 현황, 교사용 주소 복사를 합니다.</li><li>표에서 [보기]·[수정/대리 입력]·[인증코드]를 누릅니다. 위쪽 단추로 미제출·제출완료·기존·전입만 골라 볼 수 있습니다.</li><li>새 제출은 자동으로 표에 반영됩니다. [새로고침]을 누르지 않아도 됩니다.</li></ul>${SHOT('aStatus', '현황 탭')}${SHOT('aView', '[보기]: 제출한 희망서')}`],
   ['tab-stats', '통계 탭', `<ul><li>제출한 희망서를 그래프로 봅니다. 위쪽에서 <b>지망 범위</b>(예: 1지망부터 2지망까지, 2지망부터 4지망까지 등 원하는 대로. 1지망만·1~3지망·전체는 바로가기 버튼), <b>대상</b>(전체·기존·전입), <b>세는 방법</b>(사람 수·가중 점수)을 고릅니다.</li>
     <li>가중 점수는 1지망에 가장 큰 점수(지망 수만큼), 마지막 지망에 1점을 주어 더합니다. 인기 순위를 볼 때 씁니다.</li>
     <li>막대에 마우스를 올리면 지망별 인원이, 누르면 그 항목을 고른 교사 명단이 나옵니다.</li>
-    <li>학년·업무 희망 말고도 부서별 합계, 보직 희망, 학년 점수·총경력 분포, 배려대상, 재학 자녀 학년 등을 함께 보여 줍니다.</li></ul>`],
+    <li>학년·업무 희망 말고도 부서별 합계, 보직 희망, 학년 점수·총경력 분포, 배려대상, 재학 자녀 학년 등을 함께 보여 줍니다. 보직 희망 그래프는 업무·선택지 탭에서 정한 선택지대로 나뉩니다.</li>
+    <li>새 희망서가 들어오면 그래프도 자동으로 다시 그려집니다. 고른 지망 범위·대상·세는 방법은 그대로 유지됩니다.</li></ul>`],
   ['tab-roster', '명부 탭', `<ul><li>기존교사는 성명과 생년월일 8자리, 전입교사는 성명만 있으면 됩니다.</li>
     <li><b>엑셀로 한꺼번에 등록</b>: [명부 엑셀 양식 내려받기]로 양식을 받아 채운 뒤 [엑셀 파일 올리기]를 누릅니다. 미리 보기에서 문제가 있는 줄을 확인하고 등록합니다.</li>
     <li>등록 방식은 <b>지금 명부에 추가</b>(이미 있는 사람은 건너뜀)와 <b>미제출 명단을 이 파일로 바꾸기</b>(제출한 교사는 그대로 둠) 중에서 고릅니다.</li>
     <li>여러 명은 저장소 시트의 '명부' 탭에 성명·생년월일·구분을 붙여넣고 [새로고침]을 누릅니다. 교사ID와 상태는 비워 두면 채워집니다.</li>
+    <li><b>생년월일 표기</b>: 1980.01.01, 1980.1.1., 1980-01-01, 1980/1/1, 1980년 1월 1일, 800101, 엑셀 날짜 칸, 글자로 저장된 숫자 모두 8자리로 바꿔 읽습니다. 엑셀을 올리거나 한 명씩 추가할 때 바뀐 값을 먼저 보여 주고 확인을 받습니다.</li>
+    <li>저장소 시트에 다른 표기로 적힌 생년월일이 있으면 명부 탭 위쪽에 <b>생년월일 표기 확인</b> 카드가 나옵니다. 읽은 값이 맞으면 [시트에 8자리로 고쳐 쓰기]를 누릅니다. 날짜로 읽을 수 없는 값은 직접 고칩니다.</li>
     <li>같은 이름이 있으면 '홍길동2'처럼 구분해 등록하고 본인에게 그 이름으로 들어가라고 알려 줍니다.</li></ul>${SHOT('aRoster', '명부 탭')}`],
   ['tab-lists', '업무·선택지 탭', `<ul><li>부서와 업무는 교사 화면의 업무 트리에 그대로 나옵니다. 추가·삭제·순서 변경 후 [변경 저장]을 누릅니다.</li>
     <li><b>엑셀로 고치기</b>: [지금 업무분장 엑셀로 내려받기] 또는 [기본 템플릿 내려받기]로 받아 고친 뒤 [엑셀 파일 올리기]를 누릅니다. 화면에 채워진 내용을 확인하고 [변경 저장]을 눌러야 반영됩니다.</li>
     <li>번호는 업무를 구분하는 값입니다. 접수 중에는 번호를 바꾸지 말고 이름·설명만 고치세요.</li>
     <li>업무를 없앨 때는 삭제보다 '사용'을 끄는 것이 안전합니다. 이미 낸 희망서의 업무 이름이 유지됩니다.</li>
+    <li><b>보직 희망 선택지</b>: 교사 화면 [보직] 단계의 학년부장·특수부장 단추입니다. 선택지를 넣거나 빼고 순서를 바꿀 수 있습니다. <b>비희망</b>은 항상 마지막에 자동으로 붙습니다. 특수부장에서 비희망이 아닌 것을 고른 교사는 희망 부서를 함께 고릅니다.</li>
+    <li>접수 중에 보직 선택지 이름을 바꾸면 이미 낸 희망서는 예전 이름으로 남습니다. 접수 전에 정하세요.</li>
     <li>학년 선택지 표는 학년 희망 선택지이자 본교 경력 점수표입니다.</li></ul>${SHOT('aLists', '업무·선택지 탭')}`],
   ['tab-settings', '설정 탭', `<ul><li>지망 수를 바꾸면 응답 시트 열이 바뀝니다. 접수 전에 정하세요.</li><li>안내문구는 교사 첫 화면에 나옵니다.</li>
     <li><b>학급 입력 형식</b>: 기본은 숫자(1반, 2반)입니다. 사랑반·1-가처럼 이름으로 부르는 학교는 '문자'로 바꾸세요.</li>
@@ -895,7 +950,9 @@ const HELP = [
     <li>[새 저장소 만들기]는 설치한 계정의 드라이브에 새 시트를 만듭니다. '데이터 복사'를 켜 두면 명부·응답·설정이 함께 옮겨집니다.</li>
     <li><b>초기화</b>: 새 학년도를 준비할 때 받은 희망서, 명부, 작업기록을 골라서 지웁니다. 확인 칸에 '초기화'를 입력해야 실행됩니다. 지우기 전에 엑셀로 내려받아 보관하세요.</li>
     <li>한 사람의 응답만 지우려면 [현황] 탭의 <b>응답 삭제</b>를 누릅니다. 그 선생님은 미제출로 돌아가 다시 제출할 수 있습니다.</li></ul>${SHOT('aStorage', '저장소 탭')}`],
-  ['update', '업데이트·다시 설치', `<ul><li>앱 코드를 바꾼 뒤에는 스크립트 편집기에서 <b>배포 → 배포 관리 → 연필(수정) → 버전: 새 버전 → 배포</b>를 누릅니다. 주소와 데이터는 그대로입니다. 시트 메뉴 <b>희망서 앱 → 업데이트 반영 방법</b>에도 같은 안내가 있습니다.</li>
+  ['update', '업데이트·다시 설치', `<ul><li>교사·관리자 화면은 GitHub 사이트에서 열리므로 화면 개선은 학교에서 따로 할 일 없이 바로 반영됩니다.</li>
+    <li>새 기능에 서버 코드(Code) 변경이 함께 있으면 새 Code를 스크립트 편집기에 붙여넣고 저장한 뒤 새 버전으로 배포합니다. 서버가 예전 버전이면 새 기능을 누를 때 '지원하지 않는 요청입니다'가 나옵니다.</li>
+    <li>서버 코드를 바꾼 뒤에는 스크립트 편집기에서 <b>배포 → 배포 관리 → 연필(수정) → 버전: 새 버전 → 배포</b>를 누릅니다. 주소와 데이터는 그대로입니다. 시트 메뉴 <b>희망서 앱 → 업데이트 반영 방법</b>에도 같은 안내가 있습니다.</li>
     <li>[새 배포]를 다시 누르면 교사용 주소가 바뀌니 주의하세요.</li>${SHOT('redeploy', '배포 관리: 연필(수정) → 버전에서 [새 버전] → [배포]')}
     <li>교사용 주소를 잃어버렸으면 <b>희망서 앱 → 웹앱 주소 보기</b>를 누릅니다.</li>
     <li>다음 학년도에는 설정 탭에서 학년도를 바꾸고, 명부를 새로 정리한 뒤 접수를 엽니다. 이전 응답을 따로 보관하려면 [새 저장소 만들기]를 쓰세요.</li></ul>`],
@@ -906,13 +963,14 @@ const HELP = [
     <div><b>교사가 "현재 파일을 열 수 없습니다"라는 화면을 봤어요</b><br>script.google.com 주소를 보낸 경우입니다. 교육청 계정 정책 때문에 막힙니다. 메뉴 <b>희망서 앱 → 웹앱 주소 보기</b>의 github.io 주소를 보내세요.</div>
     <div><b>웹앱 주소 보기를 눌렀는데 배포 안내가 다시 나와요</b><br>아직 [배포 → 새 배포]를 마치지 않은 것입니다. 배포 유형이 '웹 앱'인지 확인하세요.</div>
     <div><b>관리자 비밀번호를 잊었어요</b><br>저장소 시트 메뉴 희망서 앱 → 관리자 비밀번호 설정에서 새로 정합니다.</div>
-    <div><b>교사가 "명단에서 찾을 수 없습니다"라고 해요</b><br>명부의 성명 띄어쓰기와 생년월일 8자리를 확인합니다. 전입교사는 구분이 '전입'인지 확인합니다.</div>
+    <div><b>교사가 "명단에서 찾을 수 없습니다"라고 해요</b><br>명부의 성명 띄어쓰기와 생년월일을 확인합니다. 명부 탭에 <b>생년월일 표기 확인</b> 카드가 있으면 읽은 값이 맞는지 봅니다. 전입교사는 구분이 '전입'인지 확인합니다.</div>
+    <div><b>관리자 화면이 갱신되지 않아요</b><br>위쪽 표시가 '새 내용 있음 · 작업을 마치면 반영'이면 열린 창이나 입력 중인 칸 때문에 미뤄 둔 것입니다. 창을 닫거나 현황 탭으로 옮기면 반영됩니다. 브라우저 탭을 다른 탭 뒤에 숨겨 두면 확인을 쉬었다가 다시 보면 이어서 합니다.</div>
     <div><b>"이 시트를 열 수 없습니다"</b><br>저장소로 쓸 시트를 앱 설치 계정에 편집 권한으로 공유했는지 확인합니다.</div>
     <div><b>응답 시트의 열이 어긋났어요</b><br>저장소 탭의 [응답 시트 다시 만들기]를 누릅니다. 응답이력은 그대로 남습니다.</div></dl>`],
   ['dev', '템플릿 만들기 (개발 담당자)', `<p>교감선생님들이 사본을 받아 갈 템플릿을 처음 만드는 절차입니다. 학교에서는 필요 없습니다.</p><ol>
     <li>새 스프레드시트를 만들고 <b>확장 프로그램 → Apps Script</b>를 엽니다.</li>
     <li>프로젝트 설정에서 <b>'appsscript.json' 매니페스트 파일 표시</b>를 켭니다.</li>
-    <li>파일 6개를 같은 이름으로 만들어 붙여넣습니다: appsscript.json, Code, Install, Index, Styles, App.</li>
+    <li>파일 3개를 같은 이름으로 만들어 붙여넣습니다: appsscript.json, Code, Install. 교사·관리자 화면은 GitHub 사이트(index.html)에 있으므로 Apps Script에는 넣지 않습니다.</li>
     <li>함수 <b>buildTemplate</b>을 실행합니다. 필요한 시트와 '설치 안내' 시트가 생깁니다.</li>
     <li>내 계정에서 설치하기로 시험한 뒤, buildTemplate을 다시 실행해 배포 정보와 비밀번호를 지웁니다.</li>
     <li>공유를 <b>링크가 있는 모든 사용자 → 뷰어</b>로 바꾸고, 주소 끝의 /edit… 를 <b>/copy</b>로 바꾼 링크를 배포합니다.</li></ol>`]
@@ -942,7 +1000,9 @@ async function adminMain(tab) {
   function initLists() {
     const depts = [];
     A.D.lists.jobs.forEach(j => { let d = depts.find(x => x.name === j.dept); if (!d) { d = { name: j.dept, jobs: [] }; depts.push(d); } d.jobs.push(Object.assign({}, j)); });
-    A.lists = { depts, bojik: A.D.lists.bojik.slice(), grades: A.D.lists.grades.map(g => Object.assign({}, g)) };
+    const bo = A.D.lists.bjOpts || {};
+    A.lists = { depts, bojik: A.D.lists.bojik.slice(), grades: A.D.lists.grades.map(g => Object.assign({}, g)),
+      bjOpts: { grade: (bo.grade || ['희망', '2G부장 희망']).slice(), special: (bo.special || ['희망']).slice() } };
     A.dirty = false;
   }
   function setD(d) { if (d && d.ok === false) { toast(d.msg); return false; } if (d && d.cfg) { A.D = d; } return true; }
@@ -988,10 +1048,11 @@ async function adminMain(tab) {
   }
   function viewImport() {
     if (!A.imp) return '';
-    const rows = impRows(), ok = rows.filter(r => !r.err).length, bad = rows.length - ok;
+    const rows = impRows(), ok = rows.filter(r => !r.err).length, bad = rows.length - ok, conv = rows.filter(r => r.birthRaw && !r.err).length;
     return `<hr><div class="note">${esc(A.imp.file)} · ${rows.length}명 중 등록 가능 <b>${ok}명</b>${bad ? `, 확인 필요 ${bad}명 (등록하지 않음)` : ''}</div>
+      ${conv ? `<div class="notice">생년월일 <b>${conv}명</b>이 다른 표기(예: ${esc(rows.find(r => r.birthRaw && !r.err).birthRaw)})로 적혀 있어 8자리 숫자로 바꿨습니다. 아래 표의 <b>바꾼 값</b>이 맞는지 확인한 뒤 등록하세요.</div>` : ''}
       <div class="tblwrap" style="max-height:280px;overflow:auto"><table class="tbl"><thead><tr><th>성명</th><th>생년월일</th><th>구분</th><th>메모</th><th>확인</th></tr></thead><tbody>
-      ${rows.map(r => `<tr><td>${esc(r.name)}</td><td style="font-variant-numeric:tabular-nums">${esc(r.birth)}</td><td>${esc(r.group)}</td><td class="hint">${esc(r.memo)}</td>
+      ${rows.map(r => `<tr><td>${esc(r.name)}</td><td style="font-variant-numeric:tabular-nums">${r.birthRaw ? `<span class="hint">${esc(r.birthRaw)} →</span> <b>${esc(r.birth)}</b> <span class="pill info">바꾼 값</span>` : esc(r.birth)}</td><td>${esc(r.group)}</td><td class="hint">${esc(r.memo)}</td>
         <td>${r.err ? `<span class="pill wait">${esc(r.err)}</span>` : '<span class="pill ok">등록</span>'}</td></tr>`).join('')}</tbody></table></div>
       <div class="field"><span class="lbl">등록 방식</span><div class="seg">
         <button type="button" data-impmode="add" aria-pressed="${A.imp.mode === 'add'}">지금 명부에 추가</button>
@@ -1009,12 +1070,17 @@ async function adminMain(tab) {
       <div class="card"><h3>${E.id ? '교사 정보 수정' : '교사 한 명씩 추가'}</h3>
       <div class="row" style="align-items:flex-end">
         <div class="field" style="flex:1 1 140px"><label for="t-name">성명</label><input type="text" id="t-name" value="${esc(E.name)}" maxlength="30"></div>
-        <div class="field" style="flex:1 1 140px"><label for="t-birth">생년월일 8자리 <span class="hint">전입은 비워도 됨</span></label><input type="text" id="t-birth" inputmode="numeric" maxlength="8" value="${esc(E.birth)}"></div>
+        <div class="field" style="flex:1 1 140px"><label for="t-birth">생년월일 8자리 <span class="hint">전입은 비워도 됨</span></label><input type="text" id="t-birth" inputmode="numeric" maxlength="20" value="${esc(E.birth)}" placeholder="19800101"><span class="hint" id="t-birth-out"></span></div>
         <div class="field"><span class="lbl">구분</span><div class="seg">${['기존', '전입'].map(g => `<button type="button" data-tgroup="${g}" aria-pressed="${E.group === g}">${g}</button>`).join('')}</div></div>
         <div class="field" style="flex:1 1 140px"><label for="t-memo">메모</label><input type="text" id="t-memo" value="${esc(E.memo)}" maxlength="100"></div>
       </div>
       <div class="row"><button type="button" class="btn primary" data-tsave="1">${E.id ? '수정 저장' : '추가'}</button>${E.id ? '<button type="button" class="btn" data-tcancel="1">취소</button>' : ''}</div>
       <p class="note">여러 명을 한 번에 넣으려면 <a href="${esc(A.D.storage.url)}" target="_blank">저장소 시트</a>의 <b>명부</b> 탭에 성명·생년월일·구분(기존/전입)을 붙여넣고 아래 [새로고침]을 누르세요. 교사ID와 상태 칸은 비워 두면 자동으로 채워집니다.</p></div>
+      ${(() => { const odd = A.D.roster.filter(r => r.birthRaw); return odd.length ? `<div class="card"><h3>생년월일 표기 확인</h3>
+        <p class="lead" style="margin:0">저장소 시트의 명부에 생년월일이 다른 표기로 적힌 교사가 <b>${odd.length}명</b> 있습니다. 앱은 아래처럼 8자리로 읽어 본인 확인에 씁니다. 맞으면 [시트에 8자리로 고쳐 쓰기]를 누르세요.</p>
+        <div class="tblwrap" style="max-height:220px;overflow:auto"><table class="tbl"><thead><tr><th>성명</th><th>시트에 적힌 값</th><th>읽은 값</th></tr></thead><tbody>
+        ${odd.map(r => `<tr><td>${esc(r.name)}</td><td class="hint">${esc(r.birthRaw)}</td><td style="font-variant-numeric:tabular-nums"><b>${esc(r.birth)}</b>${/^\d{8}$/.test(r.birth) && ageAt(r.birth, A.D.cfg.year) != null ? '' : ' <span class="pill wait">날짜 아님 · 직접 고치세요</span>'}</td></tr>`).join('')}</tbody></table></div>
+        <div><button type="button" class="btn primary small" data-fixbirth="1">시트에 8자리로 고쳐 쓰기</button></div></div>` : ''; })()}
       <div class="card"><div class="adminhead"><h3>명부 ${A.D.roster.length}명</h3><button type="button" class="btn small" data-reload="1">새로고침</button></div>
       <div class="tblwrap"><table class="tbl roster"><thead><tr><th>교사ID</th><th>성명</th><th>생년월일</th><th>구분</th><th>상태</th><th>메모</th><th></th></tr></thead><tbody>
       ${A.D.roster.map(r => `<tr><td class="hint">${esc(r.id)}</td><td>${esc(r.name)}</td><td style="font-variant-numeric:tabular-nums">${esc(r.birth)}</td><td>${esc(r.group)}</td><td>${esc(r.status)}</td><td class="hint">${esc(r.memo)}</td>
@@ -1045,6 +1111,14 @@ async function adminMain(tab) {
         </div>`).join('')}
         <div><button type="button" class="link" data-ljadd="${di}">+ 업무 추가</button></div></div>`).join('')}
       <div><button type="button" class="btn small" data-ldadd="1">+ 부서 추가</button></div></div>
+      <div class="card"><h3>보직 희망 선택지</h3>
+        <p class="lead" style="margin:0">교사 화면 [보직] 단계의 학년부장·특수부장 단추입니다. 학교 사정에 맞게 넣거나 빼세요. <b>비희망</b>은 항상 마지막에 자동으로 붙습니다. 특수부장에서 비희망이 아닌 것을 고르면 희망 부서를 고르게 됩니다.</p>
+        <div class="row" style="align-items:flex-start;gap:24px">${[['grade', '학년부장'], ['special', '특수부장']].map(([w, label]) => `<div style="flex:1 1 240px">
+          <div class="lbl" style="margin-bottom:6px">${label}</div>
+          ${L.bjOpts[w].map((o, i) => `<div class="row" style="margin-bottom:6px"><input type="text" data-lo="${w}:${i}" value="${esc(o)}" placeholder="예: 희망" style="flex:1;min-height:38px">
+            <button type="button" class="icon" data-lomv="${w}:${i}" data-d="-1" aria-label="위로">↑</button><button type="button" class="icon" data-lomv="${w}:${i}" data-d="1" aria-label="아래로">↓</button><button type="button" class="icon" data-lodel="${w}:${i}" aria-label="삭제">✕</button></div>`).join('')}
+          <div class="row" style="margin-bottom:6px"><input type="text" value="비희망" disabled style="flex:1;min-height:38px"><span class="hint">자동</span></div>
+          <div><button type="button" class="link" data-loadd="${w}">+ 선택지 추가</button></div></div>`).join('')}</div></div>
       <div class="card"><h3>보직 희망 부서</h3><p class="lead" style="margin:0">특수부장 희망 부서와 본교 경력의 보직 선택지에 쓰입니다.</p>
         ${L.bojik.map((b, i) => `<div class="row"><input type="text" data-lb="${i}" value="${esc(b)}" style="flex:1;min-height:38px">
           <button type="button" class="icon" data-lbmv="${i}" data-d="-1" aria-label="위로">↑</button><button type="button" class="icon" data-lbmv="${i}" data-d="1" aria-label="아래로">↓</button><button type="button" class="icon" data-lbdel="${i}" aria-label="삭제">✕</button></div>`).join('')}
@@ -1142,7 +1216,7 @@ async function adminMain(tab) {
     const dm = rankAgg('dutyPick', Object.keys(jm), rc.duty);
     const dutyItems = Object.keys(dm).map(c => Object.assign({ label: jm[c] ? jm[c].name : c + ' (목록에 없음)', note: jm[c] ? jm[c].dept : '' }, dm[c])).sort((a, b) => b.v - a.v);
     const deptItems = cfg.depts.map(d => { const o = { label: d.name, v: 0, people: [] }; d.jobs.forEach(j => { const x = dm[j.code]; if (x) { o.v += x.v; o.people = o.people.concat(x.people.map(p => [p[0], j.name + ' ' + p[1], p[2]])); } }); return o; }).sort((a, b) => b.v - a.v);
-    const opt3 = ['희망', '2G부장 희망', '비희망'];
+    const optG = bjOptions(cfg, 'grade'), optS = bjOptions(cfg, 'special');
     const scores = subs.filter(s => s.group !== '전입' && (s.data.home || []).length).map(s => [s.name, (s.data.home || []).reduce((t, h) => t + (rowScore(h, cfg) || 0), 0), s.group]);
     const career = subs.filter(s => s.data.carY !== '' && s.data.carY != null).map(s => [s.name, Number(s.data.carY) || 0, s.group]);
     const done = R.filter(r => r.status === '제출완료').length;
@@ -1163,8 +1237,8 @@ async function adminMain(tab) {
         ${barChart('grade', '학년(교과) 희망', `${rangeLabel} · ${modeLabel}`, gradeItems, unit)}
         ${barChart('dept', '부서별 업무 희망 합계', `${rangeLabel} · ${modeLabel}`, deptItems, unit)}
         <div class="span2">${barChart('duty', '업무 희망 (많은 순)', `${rangeLabel} · ${modeLabel}`, dutyItems, unit)}</div>
-        ${barChart('bjg', '학년부장 희망', '사람 수', countAgg(opt3, d => d.bjGrade), '명')}
-        ${barChart('bjs', '특수부장 희망', '사람 수', countAgg(opt3, d => d.bjSpecial), '명')}
+        ${barChart('bjg', '학년부장 희망', '사람 수', countAgg(optG, d => d.bjGrade), '명')}
+        ${barChart('bjs', '특수부장 희망', '사람 수', countAgg(optS, d => d.bjSpecial), '명')}
         ${barChart('bjd', '특수부장 희망 부서', '특수부장을 희망한 사람이 고른 부서 · 여러 개 선택', countAgg(cfg.bojikDepts, d => d.bjSpecial && d.bjSpecial !== '비희망' ? d.bjDepts : []), '명')}
         ${barChart('score', '본교 경력 학년 점수 분포', '기존교사 · 4개년 합계 점수 구간별 인원', hist(scores, 5, 25, '점'), '명')}
         ${barChart('career', '총경력 분포', '구간별 인원', hist(career, 5, 30, '년'), '명')}
@@ -1180,8 +1254,9 @@ async function adminMain(tab) {
   function render() {
     const tabs = [['status', '현황'], ['stats', '통계'], ['roster', '명부'], ['lists', '업무·선택지'], ['settings', '설정'], ['storage', '저장소']];
     const cfg = A.D.cfg;
+    LIVE.pending = false; // 다시 그리면 항상 최신 데이터(A.D)로 그린다
     app.innerHTML = `<div class="adminhead"><div><div class="hint">${esc(cfg.school)} · 관리자</div><h1>${cfg.year}학년도 ${esc(cfg.title)}</h1></div>
-      <div class="row"><button type="button" class="btn small" data-help="1">도움말</button><button type="button" class="btn small" data-logout="1">로그아웃</button></div></div>
+      <div class="row"><span class="hint live" id="liveStamp">${esc(liveText())}</span><button type="button" class="btn small" data-help="1">도움말</button><button type="button" class="btn small" data-logout="1">로그아웃</button></div></div>
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${A.tab === k}">${l}</button>`).join('')}</div>
       ${{ status: viewStatus, stats: viewStats, roster: viewRoster, lists: viewLists, settings: viewSettings, storage: viewStorage }[A.tab]()}`;
     setChrome({ top: false, bar: false, wide: true });
@@ -1302,7 +1377,21 @@ async function adminMain(tab) {
       if (ds.code) return openCode(ds.code);
       // 명부
       if (ds.tgroup) { A.editT = Object.assign(readT(), { group: ds.tgroup }); render(); return; }
-      if (ds.tsave) { const t = readT(); const r = await act('adminTeacherSave', t); if (r) { A.editT = null; render(); toast(t.id ? '수정했습니다.' : '추가했습니다.'); } return; }
+      if (ds.tsave) {
+        const t = readT();
+        if (t.birth) { // 1980.1.1 처럼 적은 경우 8자리로 바꾸고 한 번 확인
+          const nb = normBirth(t.birth);
+          if (!nb.ok) { toast('생년월일을 확인하세요. 예: 19800101'); return; }
+          if (nb.birth !== t.birth && !(await confirmBox('생년월일 변환', `입력한 <b>${esc(t.birth)}</b>을(를) <b>${esc(nb.birth)}</b>(으)로 바꿔 저장합니다. 맞나요?`, '저장'))) return;
+          t.birth = nb.birth;
+        }
+        const r = await act('adminTeacherSave', t); if (r) { A.editT = null; render(); toast(t.id ? '수정했습니다.' : '추가했습니다.'); } return;
+      }
+      if (ds.fixbirth) {
+        const n = A.D.roster.filter(r => r.birthRaw && /^\d{8}$/.test(r.birth)).length;
+        if (!(await confirmBox('생년월일 고쳐 쓰기', `명부 시트의 생년월일 ${n}건을 8자리 숫자 글자로 고쳐 씁니다.`, '고쳐 쓰기'))) return;
+        const r = await act('adminFixBirths'); if (r) toast(`${r.fixed || 0}건을 고쳤습니다.`); return;
+      }
       if (ds.tcancel) { A.editT = null; render(); return; }
       if (ds.tedit) { const r = A.D.roster.find(x => x.id === ds.tedit); A.editT = { id: r.id, name: r.name, birth: r.birth, group: r.group, memo: r.memo }; render(); window.scrollTo(0, 0); return; }
       if (ds.tdel) { const r = A.D.roster.find(x => x.id === ds.tdel); if (await confirmBox('명부에서 삭제', `${esc(r.name)} 선생님을 명부에서 지웁니다.`, '삭제')) { if (await act('adminTeacherDelete', ds.tdel)) toast('삭제했습니다.'); } return; }
@@ -1317,6 +1406,9 @@ async function adminMain(tab) {
       if (ds.lbadd) return listEdit(L => L.bojik.push(''));
       if (ds.lbdel) return listEdit(L => L.bojik.splice(+ds.lbdel, 1));
       if (ds.lbmv) return listEdit(L => { const i = +ds.lbmv, j = i + +ds.d; if (j >= 0 && j < L.bojik.length) [L.bojik[i], L.bojik[j]] = [L.bojik[j], L.bojik[i]]; });
+      if (ds.loadd) return listEdit(L => L.bjOpts[ds.loadd].push(''));
+      if (ds.lodel) return listEdit(L => { const [w, i] = ds.lodel.split(':'); L.bjOpts[w].splice(+i, 1); });
+      if (ds.lomv) return listEdit(L => { const [w, s] = ds.lomv.split(':'), i = +s, a = L.bjOpts[w], j = i + +ds.d; if (j >= 0 && j < a.length) [a[i], a[j]] = [a[j], a[i]]; });
       if (ds.lgadd) return listEdit(L => L.grades.push({ name: '', score: 0, type: '담임' }));
       if (ds.lgdel) return listEdit(L => L.grades.splice(+ds.lgdel, 1));
       if (ds.lgmv) return listEdit(L => { const i = +ds.lgmv, j = i + +ds.d; if (j >= 0 && j < L.grades.length) [L.grades[i], L.grades[j]] = [L.grades[j], L.grades[i]]; });
@@ -1325,7 +1417,7 @@ async function adminMain(tab) {
         if (!(await confirmBox('기본 템플릿 불러오기', '지금 화면의 부서·업무·보직부서·학년선택지를 기본 템플릿으로 바꿉니다. [변경 저장]을 눌러야 실제로 반영됩니다.', '불러오기'))) return;
         let r; try { r = await adminCall('adminDefaultLists'); } catch (err) { return; }
         const depts = []; r.jobs.forEach(j => { let d = depts.find(x => x.name === j.dept); if (!d) { d = { name: j.dept, jobs: [] }; depts.push(d); } d.jobs.push(j); });
-        A.lists = { depts, bojik: r.bojik, grades: r.grades }; A.dirty = true; render(); return;
+        A.lists = { depts, bojik: r.bojik, grades: r.grades, bjOpts: r.bjOpts || A.lists.bjOpts }; A.dirty = true; render(); return;
       }
       if (ds.lsave) {
         const L = A.lists, jobs = [];
@@ -1333,7 +1425,9 @@ async function adminMain(tab) {
         const codes = jobs.filter(j => j.name).map(j => j.code); const dup = codes.find((c, i) => codes.indexOf(c) !== i);
         if (dup) { toast(`업무 번호 ${dup}가 겹칩니다. 번호를 다르게 해 주세요.`); return; }
         if (!L.grades.some(g => g.name.trim())) { toast('학년 선택지가 하나 이상 있어야 합니다.'); return; }
-        const r = await act('adminSaveLists', { jobs, bojik: L.bojik, grades: L.grades });
+        const bjOpts = { grade: L.bjOpts.grade.map(s => String(s).trim()).filter(s => s && s !== '비희망'), special: L.bjOpts.special.map(s => String(s).trim()).filter(s => s && s !== '비희망') };
+        if (!bjOpts.grade.length || !bjOpts.special.length) { toast('학년부장·특수부장 선택지는 비희망 말고 하나 이상 있어야 합니다.'); return; }
+        const r = await act('adminSaveLists', { jobs, bojik: L.bojik, grades: L.grades, bjOpts });
         if (r) { initLists(); render(); toast('저장했습니다. 교사 화면에 바로 반영됩니다.'); }
         return;
       }
@@ -1350,10 +1444,11 @@ async function adminMain(tab) {
     input(e) {
       const el = e.target, ds = el.dataset;
       if (el.id === 'q') { A.q = el.value; const pos = el.selectionStart; render(); const q = $('q'); q.focus(); q.setSelectionRange(pos, pos); return; }
-      if (el.id === 't-birth') { el.value = el.value.replace(/\D/g, ''); return; }
+      if (el.id === 't-birth') { const nb = normBirth(el.value), o = $('t-birth-out'); if (o) o.textContent = nb.ok && nb.birth !== el.value.trim() ? `${nb.birth}로 저장됩니다` : (el.value.trim() && !nb.ok ? '날짜로 읽을 수 없습니다' : ''); return; }
       if (ds.ld != null) { A.lists.depts[+ds.ld].name = el.value; markDirty(); }
       else if (ds.lj) { const [di, ji, f] = ds.lj.split(':'); A.lists.depts[+di].jobs[+ji][f] = el.value; markDirty(); }
       else if (ds.lb != null) { A.lists.bojik[+ds.lb] = el.value; markDirty(); }
+      else if (ds.lo) { const [w, i] = ds.lo.split(':'); A.lists.bjOpts[w][+i] = el.value; markDirty(); }
       else if (ds.lg) { const [i, f] = ds.lg.split(':'); A.lists.grades[+i][f] = f === 'score' ? Number(el.value) : el.value; markDirty(); }
     },
     change(e) {
@@ -1377,7 +1472,7 @@ async function adminMain(tab) {
           } else {
             const L = parseJobsWb(wb);
             if (!L.depts.length) { toast('업무를 찾지 못했습니다. 양식의 [업무] 시트에 적었는지 확인하세요.'); return; }
-            A.lists = { depts: L.depts, bojik: L.bojik || A.lists.bojik, grades: L.grades || A.lists.grades }; A.dirty = true; render();
+            A.lists = { depts: L.depts, bojik: L.bojik || A.lists.bojik, grades: L.grades || A.lists.grades, bjOpts: A.lists.bjOpts }; A.dirty = true; render();
             toast(`업무 ${L.depts.reduce((s, d) => s + d.jobs.length, 0)}개를 불러왔습니다. 확인 후 [변경 저장]을 누르세요.`);
           }
         }).catch(err => { busy(false); toast('파일을 읽지 못했습니다: ' + errMsg(err)); });
@@ -1387,6 +1482,60 @@ async function adminMain(tab) {
       else if (ds.lg && e.target.tagName === 'SELECT') { const [i] = ds.lg.split(':'); A.lists.grades[+i].type = e.target.value; markDirty(); }
     }
   };
+  /* --- 자동 갱신: 새 응답·명부 변경을 15초마다 확인해 데이터만 바꾼다 ---
+     보기·인증코드 창, 수정·대리 입력 화면, 입력 중인 칸, 편집 탭(업무·선택지/설정/저장소)은 건드리지 않고
+     작업이 끝난 뒤(창을 닫거나 탭을 옮길 때) 새 데이터로 보인다. */
+  const myActive = ACTIVE, LIVE = { gen: ++LIVE_GEN, sig: '', pending: false, busy: false, at: '' };
+  function liveText() {
+    if (LIVE.off) return '자동 갱신 꺼짐 · 서버 업데이트 필요';
+    if (!LIVE.at) return '자동 갱신 켜짐';
+    return LIVE.pending ? '새 내용 있음 · 작업을 마치면 반영' : '자동 갱신 · ' + LIVE.at + ' 확인';
+  }
+  function liveStamp() { const el = $('liveStamp'); if (el) el.textContent = liveText(); }
+  function safeToRender() {
+    if (ACTIVE !== myActive || !$('modal').hidden) return false;
+    const ae = document.activeElement;
+    if (ae && app.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.id !== 'q') return false;
+    if (ae && ae.id === 'q' && ae.value) return false;
+    if (A.tab === 'lists' || A.tab === 'settings' || A.tab === 'storage') return false;
+    if (A.tab === 'roster' && (A.editT || A.imp || ($('t-name') && $('t-name').value.trim()))) return false;
+    return true;
+  }
+  function liveRender() { const y = window.scrollY; render(); window.scrollTo(0, y); LIVE.pending = false; liveStamp(); }
+  async function liveTick() {
+    if (LIVE.gen !== LIVE_GEN) return; // 관리자 화면이 새로 시작되면 이 반복은 끝
+    setTimeout(liveTick, 15000);
+    if (!AT) { LIVE.gen = -1; return; }
+    if (document.hidden || ACTIVE !== myActive || LIVE.busy) return;
+    if (LIVE.pending && safeToRender()) liveRender();
+    LIVE.busy = true;
+    try {
+      const p = await api('adminPulse', AT);
+      if (!p || !p.ok || LIVE.gen !== LIVE_GEN) return;
+      LIVE.at = new Date().toTimeString().slice(0, 8);
+      if (LIVE.sig && p.sig !== LIVE.sig) {
+        const d = await api('adminData', AT);
+        if (d && d.cfg && LIVE.gen === LIVE_GEN) {
+          const before = {}; A.D.roster.forEach(r => { before[r.id] = r.status; });
+          const fresh = d.roster.filter(r => r.status === '제출완료' && before[r.id] !== '제출완료');
+          A.D = d;
+          if (A.stats) { try { const s = await api('adminStats', AT); if (s && s.ok) A.stats = s; } catch (_) {} }
+          if (fresh.length) toast(`새 희망서 ${fresh.length}건: ${fresh.slice(0, 3).map(r => r.name).join(', ')}${fresh.length > 3 ? ' 외' : ''}`);
+          if (safeToRender()) liveRender(); else LIVE.pending = true;
+        }
+      }
+      LIVE.sig = p.sig;
+      liveStamp();
+    } catch (e) {
+      if (errMsg(e).indexOf('LOGIN_EXPIRED') >= 0) LIVE.gen = -1;
+      else if (errMsg(e).indexOf('지원하지 않는 요청') >= 0) { LIVE.gen = -1; LIVE.off = true; liveStamp(); } // 학교 서버(Code)가 예전 버전
+    }
+    finally { LIVE.busy = false; }
+  }
+  // 창을 닫거나 탭을 옮긴 직후 미뤄 둔 갱신을 반영
+  $('modal').addEventListener('click', () => setTimeout(() => { if (LIVE.gen === LIVE_GEN && LIVE.pending && safeToRender()) liveRender(); }, 50));
+  setTimeout(liveTick, 1000);
+
   function markDirty() { if (!A.dirty) { A.dirty = true; const h = app.querySelector('.adminhead h3'); if (h && !app.querySelector('.dirty')) h.insertAdjacentHTML('afterend', '<span class="dirty">저장하지 않은 변경이 있습니다</span>'); } }
   function readT() { return { id: (A.editT && A.editT.id) || '', name: $('t-name').value.trim(), birth: $('t-birth').value.trim(), group: (A.editT && A.editT.group) || '기존', memo: $('t-memo').value.trim() }; }
   render();
