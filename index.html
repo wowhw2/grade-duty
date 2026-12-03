@@ -221,6 +221,21 @@ hr{border:0;border-top:1px solid var(--line);margin:0}
 .sheet .head{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:14px;max-width:calc(100% - 32px)}
 @media (prefers-reduced-motion:reduce){.caret{transition:none}}
+
+/* 업무분장표 PDF 보기 */
+body.noscroll{overflow:hidden}
+.pdfview{position:fixed;inset:0;z-index:25;background:var(--bg);display:flex;flex-direction:column}
+.pdfview[hidden]{display:none}
+.pv-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 16px;padding-top:calc(10px + env(safe-area-inset-top,0px));background:var(--surface);border-bottom:1px solid var(--line)}
+.pv-title{flex:1 1 auto;font-size:16px;min-width:6em}
+.pv-zoom{display:inline-flex;gap:4px}
+.pv-lead{padding:8px 16px;font-size:14px;background:var(--accent-soft);color:var(--fg)}
+.pv-body{flex:1;overflow-x:auto;overflow-y:scroll;padding:12px;display:flex;flex-direction:column;align-items:flex-start;gap:12px;-webkit-overflow-scrolling:touch}
+.pv-body canvas{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.18);max-width:none;flex:none;margin:0 auto}
+.pv-msg{align-self:stretch;margin:40px 16px;color:var(--muted);text-align:center;line-height:1.7}
+.pdfnote{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.pdfmeta{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+@media (max-width:640px){ .pv-top{padding-left:12px;padding-right:12px} .pv-zoom{order:3} }
 </style>
 
 </head>
@@ -351,6 +366,93 @@ function bjOptions(cfg, which) {
   const o = (cfg.bjOpts && cfg.bjOpts[which]) || (which === 'grade' ? ['희망', '2G부장 희망'] : ['희망']);
   return o.filter(x => x && x !== '비희망').concat(['비희망']);
 }
+/* 경력 숫자끼리 앞뒤가 맞는지 (서버 Code.gs의 careerErrs_와 같은 규칙). 빈 칸은 건너뛴다 */
+function careerErrs(d, transfer) {
+  const e = [], has = v => v !== '' && v != null && !isNaN(+v), n = v => +v || 0;
+  const bjTot = n(d.bjTotGrade) + n(d.bjTotSpecial), allBj = has(d.bjTotGrade) && has(d.bjTotSpecial);
+  if (!transfer && has(d.bjHome) && allBj && n(d.bjHome) > bjTot) e.push(`본교 부장 경력(${n(d.bjHome)}년)이 부장 총경력 합계(학년+특수 ${bjTot}년)보다 많습니다. 부장 총경력에는 본교 경력도 넣어야 합니다.`);
+  if (allBj && has(d.realTot) && bjTot > n(d.realTot)) e.push(`부장 총경력 합계(학년+특수 ${bjTot}년)가 실교육경력 총(${n(d.realTot)}년)보다 많습니다.`);
+  if (!transfer && has(d.bjHome) && has(d.realHome) && n(d.bjHome) > n(d.realHome)) e.push(`본교 부장 경력(${n(d.bjHome)}년)이 본교 실교육경력(${n(d.realHome)}년)보다 많습니다.`);
+  if (!transfer && has(d.realHome) && has(d.realTot) && n(d.realHome) > n(d.realTot)) e.push(`본교 실교육경력(${n(d.realHome)}년)이 실교육경력 총(${n(d.realTot)}년)보다 많습니다.`);
+  if (has(d.realTot) && has(d.carY) && n(d.realTot) > n(d.carY) + (n(d.carM) > 0 ? 1 : 0)) e.push(`실교육경력 총(${n(d.realTot)}년)이 기본 정보의 총경력(${n(d.carY)}년 ${n(d.carM)}개월)보다 많습니다.`);
+  return e;
+}
+
+/* ---------- 업무분장표 PDF 보기 (pdf.js를 필요할 때만 불러옴) ---------- */
+let PDFJSP = null;
+function loadPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (!PDFJSP) PDFJSP = new Promise((res, rej) => {
+    const base = 'https:' + '/' + '/cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+    const s = document.createElement('script');
+    s.src = base + 'pdf.min.js';
+    s.onload = () => { if (!window.pdfjsLib) { PDFJSP = null; rej(new Error('PDF 보기 기능을 불러오지 못했습니다.')); return; } window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.js'; res(window.pdfjsLib); };
+    s.onerror = () => { PDFJSP = null; rej(new Error('PDF 보기 기능을 불러오지 못했습니다. 인터넷 연결을 확인하세요.')); };
+    document.head.appendChild(s);
+  });
+  return PDFJSP;
+}
+function b64Bytes(b64) { const s = atob(b64), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
+function saveBytes(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: type || 'application/pdf' }));
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB';
+/* 전체 화면으로 PDF를 보여 준다. load: () => Promise<{ok, name, data(base64)}> */
+let PDF_CACHE = null;
+function showPdf(load, opt) {
+  opt = opt || {};
+  let box = $('pdfView');
+  if (!box) { box = document.createElement('div'); box.id = 'pdfView'; box.className = 'pdfview'; document.body.appendChild(box); }
+  let zoom = 1, file = null, doc = null, gen = 0;
+  box.innerHTML = `<div class="pv-top"><b class="pv-title">${esc(opt.title || '업무분장표')}</b>
+      <span class="pv-zoom"><button type="button" class="btn small" data-pz="-1" aria-label="작게">－</button><button type="button" class="btn small" data-pz="0">맞춤</button><button type="button" class="btn small" data-pz="1" aria-label="크게">＋</button></span>
+      <button type="button" class="btn small" data-pdl="1" disabled>내려받기</button>
+      <button type="button" class="btn small primary" data-pclose="1">${esc(opt.closeLabel || '닫기')}</button></div>
+    ${opt.lead ? `<div class="pv-lead">${esc(opt.lead)}</div>` : ''}
+    <div class="pv-body" id="pvBody"><div class="pv-msg">업무분장표를 불러오는 중…</div></div>`;
+  box.hidden = false; document.body.classList.add('noscroll');
+  const body = $('pvBody');
+  const close = () => { gen++; box.hidden = true; box.innerHTML = ''; document.body.classList.remove('noscroll'); document.removeEventListener('keydown', onKey); if (opt.onClose) opt.onClose(); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  box.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.pclose) close();
+    else if (b.dataset.pdl && file) saveBytes(file.bytes, file.name);
+    else if (b.dataset.pz != null && doc) { const z = +b.dataset.pz; zoom = z === 0 ? 1 : Math.min(3, Math.max(0.5, zoom * (z > 0 ? 1.25 : 0.8))); draw(); }
+  };
+  async function draw() {
+    const my = ++gen, w = Math.max(280, body.clientWidth - 24), dpr = window.devicePixelRatio || 1;
+    body.innerHTML = '';
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p); if (my !== gen) return;
+      const vp0 = page.getViewport({ scale: 1 }), cssW = Math.min(w, 1100) * zoom, vp = page.getViewport({ scale: cssW / vp0.width * dpr });
+      const c = document.createElement('canvas'); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+      c.style.width = cssW + 'px'; c.style.height = (vp.height / dpr) + 'px'; c.setAttribute('aria-label', `${p}쪽`);
+      body.appendChild(c);
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; if (my !== gen) return;
+    }
+  }
+  (async () => {
+    try {
+      const r = PDF_CACHE || await load();
+      if (!r || !r.ok) throw new Error((r && r.msg) || '업무분장표를 불러오지 못했습니다.');
+      if (r.none) { body.innerHTML = '<div class="pv-msg">아직 올린 업무분장표가 없습니다.</div>'; return; }
+      if (!opt.noCache) PDF_CACHE = r;
+      file = { name: r.name || '업무분장표.pdf', bytes: b64Bytes(r.data) };
+      box.querySelector('[data-pdl]').disabled = false;
+      const lib = await loadPdfJs();
+      const base = lib.GlobalWorkerOptions.workerSrc.replace(/[^/]*$/, ''); // 한글 글꼴이 들어 있지 않은 PDF도 글자가 보이게
+      doc = await lib.getDocument({ data: file.bytes.slice(), cMapUrl: base + 'cmaps/', cMapPacked: true, standardFontDataUrl: base + 'standard_fonts/' }).promise;
+      await draw();
+    } catch (e) {
+      body.innerHTML = `<div class="pv-msg">${esc(errMsg(e))}${file ? '<br>[내려받기]로 파일을 받아 열어 보세요.' : ''}</div>`;
+    }
+  })();
+}
+
 function homeOpts(cfg) { return cfg.grades.filter(g => g.type === '담임').map(g => g.name).concat(['교과전담(희망)', '교과전담(비희망)', '휴직·파견 등']); }
 function bojikOpts(cfg) { return ['없음', '학년부장'].concat(cfg.bojikDepts.map(d => d.replace(/부$/, '') + '부장')); }
 function rowScore(h, cfg) {
@@ -440,6 +542,7 @@ function mountForm(cfg, opts) {
       if (!S.bjGrade) m++; if (!S.bjSpecial) m++;
       if (S.bjSpecial && S.bjSpecial !== '비희망' && !S.bjDepts.length) m++;
       [transfer ? 0 : S.bjHome, S.bjTotGrade, S.bjTotSpecial, transfer ? 0 : S.realHome, S.realTot].forEach(v => { if (blank(v)) m++; });
+      m += careerErrs(S, transfer).length;
     }
     if (k === 'care') {
       if (!S.care.length) m++; if (!S.child) m++; if (S.child === '있음') m += S.children.filter(c => !c).length;
@@ -479,6 +582,11 @@ function mountForm(cfg, opts) {
     }
     return h + '</div>';
   }
+  const carErrHTML = () => { const e = careerErrs(S, transfer); return e.length ? `<div class="err" role="alert"><b>경력 숫자를 확인하세요</b><br>${e.map(esc).join('<br>')}</div>` : ''; };
+  const hasPdf = !!cfg.dutyPdf && !!opts.loadPdf;
+  const openPdf = first => showPdf(opts.loadPdf, first
+    ? { lead: '업무를 고르기 전에 학교 업무분장 전체를 살펴보세요.', closeLabel: '다 봤어요, 업무 고르기' }
+    : {});
   const ageTxt = () => { const a = age(); return a != null && /^\d{8}$/.test(S.birth) ? `만 ${a}세 (${cfg.year}.3.1. 기준)` : ''; };
   const scoreNote = () => {
     const parts = cfg.grades.filter(g => g.type === '담임').map(g => `${g.name} ${g.score}`);
@@ -518,6 +626,7 @@ function mountForm(cfg, opts) {
       <div class="chips">${cfg.grades.map(g => { const i = S.gradePick.indexOf(g.name), full = S.gradePick.length >= rc.grade;
         return `<button type="button" class="chip" data-grade="${esc(g.name)}" aria-pressed="${i >= 0}" ${i < 0 && full ? 'disabled' : ''}>${esc(g.name)}${i >= 0 ? `<span class="badge">${i + 1}</span>` : ''}</button>`; }).join('')}</div></div>`,
     duty: () => { const full = S.dutyPick.length >= rc.duty; return `<div class="card"><h2>업무</h2>
+      ${hasPdf ? `<div class="notice pdfnote"><span>학교 업무분장 전체는 <b>업무분장표</b>에서 볼 수 있습니다.</span><button type="button" class="btn small" data-pdf="1">업무분장표 보기</button></div>` : ''}
       <div class="field"><span class="lbl">최근 3년 업무 ${req}<span class="hint">${transfer ? '전임 학교 업무' : '본교 업무'}</span></span>
         ${histYears(cfg).map(y => `<div class="row"><span style="width:44px;font-variant-numeric:tabular-nums">${y}</span>
           <input type="text" style="flex:1" id="dh-${y}" data-dh="${y}" value="${esc(S.dutyHist[y] || '')}" ${S.dutyHistNone[y] ? 'disabled' : ''} placeholder="업무명" maxlength="100" class="${!S.dutyHistNone[y] && blank(String(S.dutyHist[y] || '').trim()) ? 'empty' : ''}">
@@ -542,7 +651,8 @@ function mountForm(cfg, opts) {
       <div class="field"><span class="lbl">부장 총경력(타교 포함) ${req}</span>
         <div class="row"><span>학년부장</span>${num('bjTotGrade', 40)}<span class="unit">년</span><span style="width:8px"></span><span>특수부장</span>${num('bjTotSpecial', 40)}<span class="unit">년</span></div></div>
       <div class="field"><span class="lbl">실교육경력 ${req}</span>
-        <div class="row">${transfer ? '' : `<span>본교</span>${num('realHome', 45)}<span class="unit">년</span><span style="width:8px"></span>`}<span>총</span>${num('realTot', 45)}<span class="unit">년</span></div></div></div>`,
+        <div class="row">${transfer ? '' : `<span>본교</span>${num('realHome', 45)}<span class="unit">년</span><span style="width:8px"></span>`}<span>총</span>${num('realTot', 45)}<span class="unit">년</span></div></div>
+      <div id="carErr">${carErrHTML()}</div></div>`,
     care: () => { const a = age(); return `<div class="card"><h2>배려·참고 사항</h2>
       <div class="field"><span class="lbl">배려대상 ${req}<span class="hint">증빙은 교감선생님께 따로 제출</span></span>
         <div class="seg">${['출산 예정', '건강상 사유', '만 55세 이상', '해당 없음'].map(o => `<button type="button" data-care="${o}" aria-pressed="${S.care.includes(o)}">${o}</button>`).join('')}</div>
@@ -582,16 +692,20 @@ function mountForm(cfg, opts) {
       $('stepNo').textContent = `${U.step + 1} / ${STEPS.length}`;
     }
     nav();
+    // 교사 본인이 업무 단계에 처음 들어오면 업무분장표를 먼저 보여 준다
+    if (!isDone && key() === 'duty' && hasPdf && !opts.admin && !U.pdfSeen) { U.pdfSeen = true; openPdf(true); }
   }
   function nav() {
     const m = missing(key());
     $('prev').hidden = U.step === 0;
     $('next').textContent = U.busy ? '저장 중…' : key() === 'review' ? (opts.admin ? '저장' : '제출') : '다음';
     $('next').disabled = m > 0 || U.busy;
-    $('left').textContent = m > 0 ? `필수 ${m}개 남음` : '';
+    const ce = key() === 'bojik' ? careerErrs(S, transfer).length : 0;
+    $('left').textContent = m - ce > 0 ? `필수 ${m - ce}개 남음` : ce ? '경력 숫자 확인' : '';
   }
   function soft() {
     app.querySelectorAll('input[data-k],select[data-k]').forEach(el => el.classList.toggle('empty', blank(String(el.value).trim()) && !el.disabled));
+    const ce = $('carErr'); if (ce) ce.innerHTML = carErrHTML();
     nav();
   }
   const move = (arr, i, dd) => { const j = i + dd; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; };
@@ -612,6 +726,7 @@ function mountForm(cfg, opts) {
       else if (ds.chdel) S.children.pop();
       else if (ds.go) { U.step = STEPS.findIndex(s => s[0] === ds.go); window.scrollTo(0, 0); }
       else if (ds.exit) { opts.onExit && opts.onExit(); return; }
+      else if (ds.pdf) { openPdf(false); return; }
       else return;
       render();
     },
@@ -699,6 +814,14 @@ async function teacherMain() {
     app.onkeydown = null;
     mountForm(cfg, {
       group: v.group, name: v.name, birth: v.group === 'EXISTING' ? L.birth : '',
+      loadPdf: async () => {
+        let r = await api('getDutyPdf', token);
+        if (r && r.expired) {
+          const again = await api('verify', L.name, L.birth, L.code);
+          if (again.ok) { token = again.token; r = await api('getDutyPdf', token); }
+        }
+        return r;
+      },
       onSubmit: async d => {
         let r = await api('submit', token, d);
         if (r && r.expired) {
@@ -893,6 +1016,7 @@ const HELP = [
     <li><b>업무·선택지</b> 탭에서 부서·업무를 학교 업무분장에 맞게 고치고 [변경 저장]을 누릅니다. 처음에는 기본 템플릿이 들어 있습니다.</li>
     <li><b>명부</b> 탭에서 기존교사를 등록합니다. 기존교사는 성명과 생년월일이 모두 필요합니다. 19800101처럼 8자리로 적되, 1980.1.1·1980-01-01·1980년 1월 1일처럼 적어도 8자리로 바꿔 읽습니다.</li>
     <li><b>업무·선택지</b> 탭의 <b>보직 희망 선택지</b>에서 학년부장·특수부장 단추를 학교 사정에 맞게 고칩니다.</li>
+    <li><b>업무·선택지</b> 탭 맨 위 <b>업무분장표 (PDF)</b>에 학교 업무분장표를 올립니다. 교사가 업무를 고르기 전에 이 표가 먼저 화면에 나옵니다. (선택)</li>
     <li><b>현황</b> 탭에서 <b>기존교사 접수 열기</b>를 누르고, 교사용 주소를 복사해 메신저로 보냅니다.</li>
     <li>마감일에 접수를 닫고 <b>저장소</b> 탭에서 엑셀로 내려받습니다.</li>
     <li>전입교사는 명부에 '전입'으로 추가한 뒤 <b>전입교사 접수 열기</b>를 누릅니다.</li></ol>${SHOT('aLogin', '관리자 주소로 들어가 비밀번호를 넣습니다')}${SHOT('aStatus', '현황 탭: 접수 열기/닫기와 제출 현황')}`],
@@ -910,6 +1034,8 @@ const HELP = [
   ['operate', '접수 운영', `<ul>
     <li><b>접수 열기/닫기</b>: 현황 탭에서 기존교사·전입교사 접수를 따로 엽니다. 닫혀 있으면 인증코드를 받은 사람만 들어옵니다.</li>
     <li><b>교사 안내</b>: 교사용 주소를 보내며 "성명과 생년월일 8자리로 들어가 한 번만 제출" 한 줄을 덧붙이면 됩니다.</li>
+    <li><b>업무분장표</b>: 올려 두면 교사가 희망서의 [업무] 단계에 처음 들어올 때 업무분장표가 전체 화면으로 먼저 나옵니다. 다 보고 [다 봤어요, 업무 고르기]를 누르면 업무를 고르고, [업무분장표 보기]로 언제든 다시 봅니다. 확대·축소와 내려받기도 됩니다.</li>
+    <li><b>경력 숫자 확인</b>: [보직] 단계에서 본교 부장 경력이 부장 총경력보다 많거나, 부장 총경력(학년+특수)이 실교육경력보다 많거나, 실교육경력이 총경력보다 많으면 빨간 안내가 나오고 다음으로 넘어가지 않습니다. 서버에서도 한 번 더 확인합니다.</li>
     <li><b>제출 확인</b>: 현황 탭의 상태와 [보기]로 확인합니다. 원본은 저장소 시트의 '응답'과 '응답이력'에 있습니다.</li>
     <li><b>다시 제출</b>: 교사가 수정을 원하면 [인증코드]로 6자리 코드를 만들어 직접 알려 줍니다. 마감 뒤에도 그 교사만 제출할 수 있습니다.</li>
     <li><b>실시간 현황</b>: 관리자 화면은 15초마다 새 응답과 명부 변경을 확인해 새로고침 없이 갱신합니다. 새 희망서가 들어오면 '새 희망서 N건' 알림이 잠깐 뜹니다. 위쪽 <b>자동 갱신 · 시각 확인</b> 표시가 마지막으로 확인한 시각입니다.</li>
@@ -935,7 +1061,8 @@ const HELP = [
     <li><b>생년월일 표기</b>: 1980.01.01, 1980.1.1., 1980-01-01, 1980/1/1, 1980년 1월 1일, 800101, 엑셀 날짜 칸, 글자로 저장된 숫자 모두 8자리로 바꿔 읽습니다. 엑셀을 올리거나 한 명씩 추가할 때 바뀐 값을 먼저 보여 주고 확인을 받습니다.</li>
     <li>저장소 시트에 다른 표기로 적힌 생년월일이 있으면 명부 탭 위쪽에 <b>생년월일 표기 확인</b> 카드가 나옵니다. 읽은 값이 맞으면 [시트에 8자리로 고쳐 쓰기]를 누릅니다. 날짜로 읽을 수 없는 값은 직접 고칩니다.</li>
     <li>같은 이름이 있으면 '홍길동2'처럼 구분해 등록하고 본인에게 그 이름으로 들어가라고 알려 줍니다.</li></ul>${SHOT('aRoster', '명부 탭: 엑셀로 등록하거나 한 명씩 추가합니다')}${SHOT('aBirth', '생년월일 표기 확인 카드: 다른 표기로 적힌 값을 8자리로 읽어 보여 줍니다')}`],
-  ['tab-lists', '업무·선택지 탭', `<ul><li>부서와 업무는 교사 화면의 업무 트리에 그대로 나옵니다. 추가·삭제·순서 변경 후 [변경 저장]을 누릅니다.</li>
+  ['tab-lists', '업무·선택지 탭', `<ul><li><b>업무분장표 (PDF)</b>: 학교 업무분장표 PDF(10MB 이하)를 올리면 교사 화면 [업무] 단계에서 먼저 보여 줍니다. [보기]·[내려받기]로 확인하고, [새 PDF로 바꾸기]로 교체, [지우기]로 뺍니다. 파일은 저장소 시트의 '첨부파일' 시트에 나뉘어 저장되니 그 시트는 고치지 마세요. 본인 확인을 마친 교사와 관리자만 볼 수 있습니다.</li>
+    <li>부서와 업무는 교사 화면의 업무 트리에 그대로 나옵니다. 추가·삭제·순서 변경 후 [변경 저장]을 누릅니다.</li>
     <li><b>엑셀로 고치기</b>: [지금 업무분장 엑셀로 내려받기] 또는 [기본 템플릿 내려받기]로 받아 고친 뒤 [엑셀 파일 올리기]를 누릅니다. 화면에 채워진 내용을 확인하고 [변경 저장]을 눌러야 반영됩니다.</li>
     <li>번호는 업무를 구분하는 값입니다. 접수 중에는 번호를 바꾸지 말고 이름·설명만 고치세요.</li>
     <li>업무를 없앨 때는 삭제보다 '사용'을 끄는 것이 안전합니다. 이미 낸 희망서의 업무 이름이 유지됩니다.</li>
@@ -965,6 +1092,8 @@ const HELP = [
     <div><b>관리자 비밀번호를 잊었어요</b><br>저장소 시트 메뉴 희망서 앱 → 관리자 비밀번호 설정에서 새로 정합니다.</div>
     <div><b>교사가 "명단에서 찾을 수 없습니다"라고 해요</b><br>명부의 성명 띄어쓰기와 생년월일을 확인합니다. 명부 탭에 <b>생년월일 표기 확인</b> 카드가 있으면 읽은 값이 맞는지 봅니다. 전입교사는 구분이 '전입'인지 확인합니다.</div>
     <div><b>관리자 화면이 갱신되지 않아요</b><br>위쪽 표시가 '새 내용 있음 · 작업을 마치면 반영'이면 열린 창이나 입력 중인 칸 때문에 미뤄 둔 것입니다. 창을 닫거나 현황 탭으로 옮기면 반영됩니다. 브라우저 탭을 다른 탭 뒤에 숨겨 두면 확인을 쉬었다가 다시 보면 이어서 합니다.</div>
+    <div><b>교사 화면에 업무분장표가 안 나와요</b><br>업무·선택지 탭에 PDF를 올렸는지 확인합니다. 업무분장표가 하얗게 나오거나 '불러오지 못했습니다'가 뜨면 인터넷(cdnjs) 연결이 막힌 것일 수 있습니다. 그때는 [내려받기]로 파일을 받아 열면 됩니다.</div>
+    <div><b>교사가 [보직] 단계에서 다음으로 못 넘어가요</b><br>'경력 숫자를 확인하세요' 안내를 봅니다. 부장 총경력에는 본교 부장 경력도 넣어야 하고, 부장 총경력(학년+특수)은 실교육경력 총보다 많을 수 없습니다.</div>
     <div><b>"이 시트를 열 수 없습니다"</b><br>저장소로 쓸 시트를 앱 설치 계정에 편집 권한으로 공유했는지 확인합니다.</div>
     <div><b>응답 시트의 열이 어긋났어요</b><br>저장소 탭의 [응답 시트 다시 만들기]를 누릅니다. 응답이력은 그대로 남습니다.</div></dl>`],
   ['dev', '템플릿 만들기 (개발 담당자)', `<p>교감선생님들이 사본을 받아 갈 템플릿을 처음 만드는 절차입니다. 학교에서는 필요 없습니다.</p><ol>
@@ -1090,7 +1219,16 @@ async function adminMain(tab) {
   /* --- 탭: 업무·선택지 --- */
   function viewLists() {
     const L = A.lists;
-    return `<div class="card"><h3>엑셀로 업무분장 올리기</h3>
+    const pdf = A.D.cfg.dutyPdf;
+    return `<div class="card"><h3>업무분장표 (PDF)</h3>
+      <p class="lead" style="margin:0">학교 업무분장표를 PDF로 올려 두면, 교사가 희망서의 [업무] 단계에 처음 들어올 때 이 표가 먼저 화면에 나옵니다. 업무 단계에서 언제든 다시 볼 수 있습니다.</p>
+      ${pdf ? `<div class="pdfmeta"><b>${esc(pdf.name)}</b><span class="hint">${esc(kb(pdf.size))} · ${esc(pdf.at)} 올림</span></div>`
+        : '<div class="note" style="margin:0">아직 올린 업무분장표가 없습니다. 올리지 않으면 교사 화면에 업무분장표가 나오지 않습니다.</div>'}
+      <div class="row">${pdf ? '<button type="button" class="btn small" data-pdfv="1">보기</button><button type="button" class="btn small" data-pdfd="1">내려받기</button>' : ''}
+        <label class="btn small filebtn">${pdf ? '새 PDF로 바꾸기' : 'PDF 올리기'}<input type="file" id="pdfFile" accept="application/pdf,.pdf"></label>
+        ${pdf ? '<button type="button" class="btn small danger" data-pdfx="1">지우기</button>' : ''}</div>
+      <p class="hint" style="margin:0">10MB 이하 PDF. 학교 업무분장표에는 직원 이름이 들어 있을 수 있으니, 본인 확인을 마친 교사와 관리자에게만 보입니다.</p></div>
+      <div class="card"><h3>엑셀로 업무분장 올리기</h3>
       <p class="lead" style="margin:0">부서별 업무분장을 엑셀로 내려받아 고친 뒤 다시 올릴 수 있습니다. 올리면 아래 편집 화면에 채워지고, [변경 저장]을 눌러야 반영됩니다.</p>
       <div class="row"><button type="button" class="btn small" data-xl="jobsCur">지금 업무분장 엑셀로 내려받기</button>
         <button type="button" class="btn small" data-xl="jobsTpl">기본 템플릿 내려받기</button>
@@ -1286,6 +1424,7 @@ async function adminMain(tab) {
     let cfg; try { cfg = await api('getPublicConfig'); } catch (e) { toast(errMsg(e)); return; }
     document.body.classList.remove('wide');
     mountForm(cfg, { admin: true, group: g, name: t.name, birth: t.birth, data: r.data,
+      loadPdf: () => adminCall('getDutyPdf'),
       onSubmit: (d, reason) => adminCall('adminSaveResponse', id, d, reason),
       onExit: () => adminMain('status') });
   }
@@ -1325,6 +1464,18 @@ async function adminMain(tab) {
           else if (ds.xl === 'jobsTpl') { const d = await adminCall('adminDefaultLists'); const depts = []; d.jobs.forEach(j => { let x = depts.find(y => y.name === j.dept); if (!x) { x = { name: j.dept, jobs: [] }; depts.push(x); } x.jobs.push(j); }); await jobsWorkbook({ depts, bojik: d.bojik, grades: d.grades }, '업무분장_기본템플릿.xlsx'); }
           toast('엑셀 파일을 내려받았습니다.');
         } catch (err) { if (errMsg(err) !== 'LOGIN_EXPIRED') toast(errMsg(err)); }
+        return;
+      }
+      // 업무분장표 PDF
+      if (ds.pdfv) { showPdf(() => adminCall('getDutyPdf')); return; }
+      if (ds.pdfd) {
+        try { const r = PDF_CACHE || await adminCall('getDutyPdf'); if (!r.ok || r.none) { toast(r.msg || '올린 파일이 없습니다.'); return; } PDF_CACHE = r; saveBytes(b64Bytes(r.data), r.name || '업무분장표.pdf'); }
+        catch (err) { if (errMsg(err) !== 'LOGIN_EXPIRED') toast(errMsg(err)); }
+        return;
+      }
+      if (ds.pdfx) {
+        if (!(await confirmBox('업무분장표 지우기', '올린 업무분장표 PDF를 지웁니다. 지우면 교사 화면에 업무분장표가 나오지 않습니다.', '지우기'))) return;
+        PDF_CACHE = null; if (await act('adminDeleteDutyPdf')) toast('업무분장표를 지웠습니다.');
         return;
       }
       // 명부 엑셀 올리기
@@ -1458,6 +1609,17 @@ async function adminMain(tab) {
         if (ds.sfn === 'rf' && A.sf.rt < v) A.sf.rt = v;
         if (ds.sfn === 'rt' && A.sf.rf > v) A.sf.rf = v;
         render(); return;
+      }
+      if (e.target.id === 'pdfFile') {
+        const f = e.target.files && e.target.files[0]; e.target.value = '';
+        if (!f) return;
+        if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { toast('PDF 파일만 올릴 수 있습니다.'); return; }
+        if (f.size > 10 * 1024 * 1024) { toast('파일이 너무 큽니다. 10MB 이하로 올려 주세요.'); return; }
+        const rd = new FileReader();
+        rd.onload = async () => { PDF_CACHE = null; if (await act('adminUploadDutyPdf', f.name, String(rd.result))) toast('업무분장표를 올렸습니다. 교사 화면 [업무] 단계에 나옵니다.'); };
+        rd.onerror = () => toast('파일을 읽지 못했습니다.');
+        rd.readAsDataURL(f);
+        return;
       }
       if (e.target.id === 'rosterFile' || e.target.id === 'jobsFile') {
         const f = e.target.files && e.target.files[0], which = e.target.id; e.target.value = '';
